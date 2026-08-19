@@ -1,0 +1,1513 @@
+
+Waste2Wallet — Smart City Waste Management Platform
+
+
+import io
+import random
+import time
+import uuid
+from datetime import datetime, timedelta
+
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import qrcode
+import streamlit as st
+
+# ----------------------------------------------------------------------------
+# PAGE CONFIG — must be the first Streamlit call
+# ----------------------------------------------------------------------------
+st.set_page_config(
+    page_title="Waste2Wallet | Smart City Waste Management",
+    page_icon="♻️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# ----------------------------------------------------------------------------
+# GLOBAL CONSTANTS
+# ----------------------------------------------------------------------------
+WARDS = ["Ward 1 - Lakeview", "Ward 2 - Riverside", "Ward 3 - Hilltop",
+         "Ward 4 - Greenfield", "Ward 5 - Old Town", "Ward 6 - Tech Park",
+         "Ward 7 - Sunnyvale", "Ward 8 - Harbor District"]
+
+DEPARTMENTS = ["Municipal Sanitation Dept. - Zone A", "Municipal Sanitation Dept. - Zone B",
+               "Rapid Response Cleaning Unit", "Solid Waste Management Cell"]
+
+WASTE_TYPES = ["Plastic", "Organic", "E-Waste", "Paper", "Glass", "Mixed/Unsegregated"]
+
+BADGES = [
+    {"name": "Green Champion", "icon": "🌿", "desc": "Earned 500+ Green Points", "color": "#16a34a"},
+    {"name": "Recycling Hero", "icon": "♻️", "desc": "Segregated waste 30 days straight", "color": "#2563eb"},
+    {"name": "Clean City Contributor", "icon": "🏙️", "desc": "Submitted 10+ verified reports", "color": "#d97706"},
+]
+
+CITIZEN_NAMES = ["Aarav Sharma", "Priya Iyer", "Rohan Mehta", "Sneha Kulkarni", "Vikram Nair",
+                  "Ananya Rao", "Karan Malhotra", "Divya Pillai", "Arjun Reddy", "Meera Joshi",
+                  "Ishaan Kapoor", "Tanvi Desai", "Siddharth Bose", "Riya Chatterjee", "Nikhil Verma"]
+
+WORKER_NAMES = ["Ramesh Yadav", "Sunita Devi", "Mahesh Kumar", "Lakshmi Bai", "Suresh Pawar"]
+
+# ----------------------------------------------------------------------------
+# SESSION STATE INITIALIZATION
+# ----------------------------------------------------------------------------
+def init_session_state():
+    """Initialize all session state variables used across the app."""
+    defaults = {
+        "logged_in": False,
+        "role": None,
+        "username": None,
+        "page": "Dashboard",
+        "complaints": None,        # populated by seed_data()
+        "citizens_df": None,
+        "wards_df": None,
+        "households_df": None,
+        "green_points": 340,       # current demo citizen's points
+        "discount_eb": 8,
+        "discount_water": 5,
+        "discount_property": 3,
+        "segregation_score": 82,
+        "reports_submitted": 6,
+        "monthly_rank": 14,
+        "activity_log": None,
+        "last_ai_result": None,
+        "last_qr_scan": None,
+        "collection_history": None,
+        "seeded": False,
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+
+def seed_data():
+    """Generate realistic, deterministic-ish sample data for the whole platform.
+    Runs once per session so numbers stay stable while navigating pages."""
+    if st.session_state.seeded:
+        return
+
+    random.seed(42)
+
+    # ---- Complaints / Garbage Hotspot Reports ----
+    complaint_rows = []
+    statuses = ["Resolved", "In Progress", "Assigned", "Pending Review"]
+    status_weights = [0.55, 0.2, 0.15, 0.10]
+    for i in range(42):
+        sev = random.choice(["Low", "Medium", "High", "Critical"])
+        sev_score = {"Low": random.randint(10, 30), "Medium": random.randint(31, 60),
+                     "High": random.randint(61, 85), "Critical": random.randint(86, 100)}[sev]
+        created = datetime.now() - timedelta(days=random.randint(0, 45), hours=random.randint(0, 23))
+        complaint_rows.append({
+            "Complaint ID": f"W2W-{10234 + i}",
+            "Citizen": random.choice(CITIZEN_NAMES),
+            "Ward": random.choice(WARDS),
+            "Description": random.choice([
+                "Overflowing garbage bin near market road",
+                "Unsegregated waste dumped on roadside",
+                "Plastic waste pile near school zone",
+                "Construction debris blocking drainage",
+                "Organic waste rotting near residential block",
+                "Illegal dumping near park entrance",
+            ]),
+            "Severity": sev,
+            "Severity Score": sev_score,
+            "Department": random.choice(DEPARTMENTS),
+            "Status": random.choices(statuses, weights=status_weights)[0],
+            "Date Reported": created.strftime("%Y-%m-%d %H:%M"),
+            "_date": created,
+        })
+    st.session_state.complaints = pd.DataFrame(complaint_rows)
+
+    # ---- Citizens leaderboard ----
+    citizen_rows = []
+    for i, name in enumerate(CITIZEN_NAMES):
+        pts = random.randint(120, 980)
+        citizen_rows.append({
+            "Rank": 0,  # filled after sort
+            "Citizen": name,
+            "Ward": random.choice(WARDS),
+            "Green Points": pts,
+            "Reports Submitted": random.randint(1, 22),
+            "Segregation Score": random.randint(55, 99),
+            "Badges": random.randint(0, 3),
+        })
+    cdf = pd.DataFrame(citizen_rows).sort_values("Green Points", ascending=False).reset_index(drop=True)
+    cdf["Rank"] = cdf.index + 1
+    st.session_state.citizens_df = cdf
+
+    # ---- Ward performance ----
+    ward_rows = []
+    for w in WARDS:
+        ward_rows.append({
+            "Ward": w,
+            "Households Active": random.randint(800, 3200),
+            "Waste Collected (tons)": round(random.uniform(40, 180), 1),
+            "Recycling Rate (%)": random.randint(45, 92),
+            "Complaints Resolved (%)": random.randint(60, 98),
+            "Green Points Issued": random.randint(8000, 45000),
+        })
+    wdf = pd.DataFrame(ward_rows).sort_values("Recycling Rate (%)", ascending=False).reset_index(drop=True)
+    wdf.insert(0, "Rank", wdf.index + 1)
+    st.session_state.wards_df = wdf
+
+    # ---- Households (for QR module) ----
+    household_rows = []
+    for i in range(12):
+        household_rows.append({
+            "Household ID": f"HH-{4400 + i}",
+            "Owner": random.choice(CITIZEN_NAMES),
+            "Address": f"{random.randint(1,200)}, {random.choice(['MG Road','Lake View Lane','Park Street','Hill Top Ave','Garden Colony'])}, {random.choice(WARDS)}",
+            "Segregation Score": random.randint(60, 99),
+            "Last Collection": (datetime.now() - timedelta(days=random.randint(0, 3))).strftime("%Y-%m-%d"),
+            "Total Collections": random.randint(20, 140),
+        })
+    st.session_state.households_df = pd.DataFrame(household_rows)
+
+    # ---- Activity timeline for demo citizen ----
+    activities = [
+        ("✅", "Waste collection verified via QR scan", "+12 Green Points", "2 hours ago"),
+        ("📷", "Submitted garbage hotspot report W2W-10276", "AI Verified", "1 day ago"),
+        ("♻️", "Segregated plastic & organic waste correctly", "+8 Green Points", "1 day ago"),
+        ("🏅", "Earned badge: Clean City Contributor", "Achievement unlocked", "3 days ago"),
+        ("💧", "Redeemed 100 points for Water Tax discount", "-100 Green Points", "5 days ago"),
+        ("📷", "Submitted garbage hotspot report W2W-10268", "AI Verified", "6 days ago"),
+        ("✅", "Waste collection verified via QR scan", "+10 Green Points", "1 week ago"),
+    ]
+    st.session_state.activity_log = activities
+
+    # ---- Collection history for QR module ----
+    coll_rows = []
+    for i in range(8):
+        d = datetime.now() - timedelta(days=i * 3)
+        coll_rows.append({
+            "Date": d.strftime("%Y-%m-%d"),
+            "Waste Type": random.choice(["Segregated (Plastic+Organic)", "Mixed", "Segregated (Plastic)", "Segregated (Organic)"]),
+            "Worker": random.choice(WORKER_NAMES),
+            "Points Earned": random.choice([8, 10, 12, 15]),
+            "Status": "Collected",
+        })
+    st.session_state.collection_history = pd.DataFrame(coll_rows)
+
+    st.session_state.seeded = True
+
+
+# ----------------------------------------------------------------------------
+# CUSTOM CSS — design system for the whole app
+# ----------------------------------------------------------------------------
+def load_css():
+    st.markdown("""
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
+
+        html, body, [class*="css"] {
+            font-family: 'Inter', 'Plus Jakarta Sans', sans-serif;
+        }
+
+        :root {
+            --w2w-green: #16a34a;
+            --w2w-green-light: #22c55e;
+            --w2w-green-dark: #15803d;
+            --w2w-blue: #2563eb;
+            --w2w-amber: #d97706;
+            --w2w-bg: #f4f8f6;
+            --w2w-card: #ffffff;
+            --w2w-text: #0f172a;
+            --w2w-muted: #64748b;
+        }
+
+        /* App background */
+        .stApp {
+            background: linear-gradient(180deg, #f4f8f6 0%, #eef6f1 100%);
+        }
+
+        /* Hide default streamlit chrome */
+        #MainMenu {visibility: hidden;}
+        footer {visibility: hidden;}
+        header[data-testid="stHeader"] {background: transparent;}
+
+        /* ---------- Hero / brand header ---------- */
+        .w2w-hero {
+            background: linear-gradient(120deg, #0f5132 0%, #16a34a 45%, #22c55e 100%);
+            padding: 28px 36px;
+            border-radius: 20px;
+            color: white;
+            margin-bottom: 22px;
+            box-shadow: 0 12px 30px rgba(22,163,74,0.25);
+            position: relative;
+            overflow: hidden;
+        }
+        .w2w-hero::after {
+            content: "";
+            position: absolute;
+            right: -60px; top: -60px;
+            width: 220px; height: 220px;
+            background: radial-gradient(circle, rgba(255,255,255,0.15) 0%, transparent 70%);
+            border-radius: 50%;
+        }
+        .w2w-hero h1 {
+            margin: 0;
+            font-weight: 800;
+            font-size: 2rem;
+            letter-spacing: -0.02em;
+        }
+        .w2w-hero p {
+            margin: 6px 0 0 0;
+            opacity: 0.92;
+            font-size: 1rem;
+        }
+
+        /* ---------- KPI / metric cards ---------- */
+        .kpi-card {
+            background: var(--w2w-card);
+            border-radius: 16px;
+            padding: 20px 22px;
+            border: 1px solid #e6efe9;
+            box-shadow: 0 4px 14px rgba(15,23,42,0.04);
+            transition: transform 0.18s ease, box-shadow 0.18s ease;
+            height: 100%;
+        }
+        .kpi-card:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 10px 24px rgba(15,23,42,0.09);
+        }
+        .kpi-label {
+            font-size: 0.8rem;
+            color: var(--w2w-muted);
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            margin-bottom: 6px;
+        }
+        .kpi-value {
+            font-size: 1.9rem;
+            font-weight: 800;
+            color: var(--w2w-text);
+            line-height: 1.1;
+        }
+        .kpi-delta {
+            font-size: 0.82rem;
+            font-weight: 600;
+            margin-top: 6px;
+            display: inline-block;
+            padding: 2px 9px;
+            border-radius: 20px;
+        }
+        .kpi-delta.up { background: #dcfce7; color: #15803d; }
+        .kpi-delta.down { background: #fee2e2; color: #b91c1c; }
+        .kpi-icon {
+            font-size: 1.6rem;
+            margin-bottom: 4px;
+        }
+
+        /* ---------- Badge chips ---------- */
+        .badge-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            background: white;
+            border-radius: 14px;
+            padding: 14px 18px;
+            border: 1px solid #e6efe9;
+            box-shadow: 0 4px 12px rgba(15,23,42,0.04);
+            width: 100%;
+        }
+        .badge-chip .icon-circle {
+            width: 42px; height: 42px;
+            border-radius: 50%;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 1.3rem;
+            flex-shrink: 0;
+        }
+        .badge-title { font-weight: 700; font-size: 0.95rem; color: var(--w2w-text); }
+        .badge-desc { font-size: 0.78rem; color: var(--w2w-muted); }
+
+        /* ---------- Generic section card ---------- */
+        .section-card {
+            background: var(--w2w-card);
+            border-radius: 18px;
+            padding: 24px 26px;
+            border: 1px solid #e6efe9;
+            box-shadow: 0 4px 14px rgba(15,23,42,0.04);
+            margin-bottom: 18px;
+        }
+        .section-title {
+            font-size: 1.15rem;
+            font-weight: 800;
+            color: var(--w2w-text);
+            margin-bottom: 4px;
+        }
+        .section-subtitle {
+            font-size: 0.88rem;
+            color: var(--w2w-muted);
+            margin-bottom: 16px;
+        }
+
+        /* ---------- Status pills ---------- */
+        .pill {
+            display: inline-block;
+            padding: 4px 13px;
+            border-radius: 20px;
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+        .pill-green { background: #dcfce7; color: #15803d; }
+        .pill-amber { background: #fef3c7; color: #92400e; }
+        .pill-red { background: #fee2e2; color: #b91c1c; }
+        .pill-blue { background: #dbeafe; color: #1e40af; }
+        .pill-gray { background: #f1f5f9; color: #475569; }
+
+        /* ---------- Activity timeline ---------- */
+        .timeline-item {
+            display: flex;
+            gap: 14px;
+            padding: 12px 0;
+            border-bottom: 1px solid #f0f3f1;
+        }
+        .timeline-item:last-child { border-bottom: none; }
+        .timeline-icon {
+            width: 36px; height: 36px;
+            background: #f0fdf4;
+            border-radius: 10px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 1.1rem;
+            flex-shrink: 0;
+        }
+        .timeline-text { font-weight: 600; font-size: 0.92rem; color: var(--w2w-text); }
+        .timeline-sub { font-size: 0.8rem; color: var(--w2w-muted); }
+        .timeline-time { font-size: 0.75rem; color: #94a3b8; white-space: nowrap; }
+
+        /* ---------- Login page ---------- */
+        .login-wrap {
+            max-width: 980px;
+            margin: 10px auto 0 auto;
+        }
+        .role-card {
+            background: white;
+            border-radius: 18px;
+            padding: 26px 22px;
+            text-align: center;
+            border: 1px solid #e6efe9;
+            box-shadow: 0 6px 18px rgba(15,23,42,0.05);
+            transition: all 0.2s ease;
+        }
+        .role-card:hover {
+            box-shadow: 0 12px 28px rgba(22,163,74,0.15);
+            border-color: #bbf7d0;
+        }
+        .role-emoji { font-size: 2.6rem; margin-bottom: 6px; }
+        .role-name { font-weight: 800; font-size: 1.05rem; color: var(--w2w-text); }
+        .role-desc { font-size: 0.82rem; color: var(--w2w-muted); margin: 6px 0 14px 0; min-height: 38px; }
+
+        /* ---------- Buttons ---------- */
+        div.stButton > button {
+            border-radius: 10px;
+            font-weight: 700;
+            border: none;
+            transition: all 0.15s ease;
+        }
+        div.stButton > button[kind="primary"] {
+            background: linear-gradient(120deg, var(--w2w-green-dark), var(--w2w-green-light));
+            box-shadow: 0 4px 12px rgba(22,163,74,0.3);
+        }
+        div.stButton > button[kind="primary"]:hover {
+            box-shadow: 0 6px 18px rgba(22,163,74,0.45);
+            transform: translateY(-1px);
+        }
+
+        /* ---------- Sidebar ---------- */
+        section[data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #0f5132 0%, #14532d 100%);
+        }
+        section[data-testid="stSidebar"] * { color: #e8f5ee !important; }
+        section[data-testid="stSidebar"] div.stButton > button {
+            background: rgba(255,255,255,0.06);
+            border: 1px solid rgba(255,255,255,0.12);
+            color: #e8f5ee !important;
+            text-align: left;
+            width: 100%;
+        }
+        section[data-testid="stSidebar"] div.stButton > button:hover {
+            background: rgba(255,255,255,0.16);
+            border-color: rgba(255,255,255,0.3);
+        }
+
+        /* ---------- Progress / score bar ---------- */
+        .score-bar-bg {
+            background: #eef2f0;
+            border-radius: 20px;
+            height: 10px;
+            width: 100%;
+            overflow: hidden;
+        }
+        .score-bar-fill {
+            height: 100%;
+            border-radius: 20px;
+            background: linear-gradient(90deg, #16a34a, #4ade80);
+        }
+
+        /* ---------- Misc ---------- */
+        .muted-small { color: var(--w2w-muted); font-size: 0.82rem; }
+        hr.w2w-divider { border: none; border-top: 1px solid #e6efe9; margin: 18px 0; }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .section-card, .kpi-card, .role-card { animation: fadeIn 0.4s ease; }
+    </style>
+    """, unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# REUSABLE UI COMPONENTS
+# ----------------------------------------------------------------------------
+def hero_banner(title: str, subtitle: str, icon: str = "♻️"):
+    st.markdown(f"""
+    <div class="w2w-hero">
+        <h1>{icon} {title}</h1>
+        <p>{subtitle}</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+def kpi_card(col, icon, label, value, delta=None, delta_dir="up"):
+    delta_html = ""
+    if delta is not None:
+        arrow = "▲" if delta_dir == "up" else "▼"
+        delta_html = f'<div class="kpi-delta {delta_dir}">{arrow} {delta}</div>'
+    col.markdown(f"""
+    <div class="kpi-card">
+        <div class="kpi-icon">{icon}</div>
+        <div class="kpi-label">{label}</div>
+        <div class="kpi-value">{value}</div>
+        {delta_html}
+    </div>
+    """, unsafe_allow_html=True)
+
+
+def status_pill(status: str) -> str:
+    mapping = {
+        "Resolved": "pill-green", "Collected": "pill-green", "Approved": "pill-green",
+        "In Progress": "pill-blue", "Assigned": "pill-blue",
+        "Pending Review": "pill-amber", "Needs Manual Review": "pill-amber",
+        "Rejected": "pill-red", "Critical": "pill-red", "High": "pill-amber",
+        "Medium": "pill-blue", "Low": "pill-gray",
+    }
+    css_class = mapping.get(status, "pill-gray")
+    return f'<span class="pill {css_class}">{status}</span>'
+
+
+def section_header(title, subtitle=""):
+    st.markdown(f"""
+    <div style="margin-bottom: 14px;">
+        <div class="section-title">{title}</div>
+        <div class="section-subtitle">{subtitle}</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+def score_bar(score: int, label: str = ""):
+    st.markdown(f"""
+    <div style="margin-bottom:4px; display:flex; justify-content:space-between;">
+        <span class="muted-small">{label}</span>
+        <span style="font-weight:700; color:var(--w2w-text);">{score}%</span>
+    </div>
+    <div class="score-bar-bg"><div class="score-bar-fill" style="width:{score}%;"></div></div>
+    """, unsafe_allow_html=True)
+
+
+def generate_qr_bytes(data: str) -> bytes:
+    """Generate a QR code PNG (as bytes) for the given data string."""
+    qr = qrcode.QRCode(version=1, box_size=8, border=3)
+    qr.add_data(data)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="#15803d", back_color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def badge_chip(icon, title, desc, color):
+    st.markdown(f"""
+    <div class="badge-chip">
+        <div class="icon-circle" style="background:{color}1a; color:{color};">{icon}</div>
+        <div>
+            <div class="badge-title">{title}</div>
+            <div class="badge-desc">{desc}</div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 1: LOGIN PAGE
+# ----------------------------------------------------------------------------
+def login_page():
+    st.markdown("""
+    <div class="w2w-hero" style="text-align:center;">
+        <h1 style="font-size:2.4rem;">♻️ Waste2Wallet</h1>
+        <p style="font-size:1.05rem;">Turning Waste Into Wealth — A Smart City Citizen-Government Ecosystem</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown('<div class="login-wrap">', unsafe_allow_html=True)
+    st.markdown("""
+    <div style="text-align:center; margin-bottom: 22px;">
+        <span style="font-size:1.3rem; font-weight:800; color:var(--w2w-text);">Select your role to continue</span><br>
+        <span class="muted-small">Demo login — no credentials required for this prototype</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    roles = [
+        {"role": "Citizen", "emoji": "🧑‍🤝‍🧑", "desc": "Report hotspots, earn Green Points, track rewards & utility discounts."},
+        {"role": "Sanitation Worker", "emoji": "🧹", "desc": "Scan household QR codes, log collections, verify segregation."},
+        {"role": "Government Officer", "emoji": "🏛️", "desc": "Monitor city-wide analytics, verify AI reports, manage wards."},
+    ]
+
+    cols = st.columns(3)
+    for col, r in zip(cols, roles):
+        with col:
+            st.markdown(f"""
+            <div class="role-card">
+                <div class="role-emoji">{r['emoji']}</div>
+                <div class="role-name">{r['role']}</div>
+                <div class="role-desc">{r['desc']}</div>
+            </div>
+            """, unsafe_allow_html=True)
+            if st.button(f"Login as {r['role']}", key=f"login_{r['role']}", use_container_width=True, type="primary"):
+                st.session_state.logged_in = True
+                st.session_state.role = r["role"]
+                st.session_state.username = {
+                    "Citizen": "Aarav Sharma",
+                    "Sanitation Worker": "Ramesh Yadav",
+                    "Government Officer": "Officer Kavita Singh",
+                }[r["role"]]
+                st.session_state.page = "Dashboard"
+                st.rerun()
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown("<hr class='w2w-divider'>", unsafe_allow_html=True)
+    c1, c2, c3, c4 = st.columns(4)
+    stats = [("👥", "12,480+", "Registered Citizens"), ("🏠", "9,640", "Active Households"),
+             ("♻️", "1,284 tons", "Waste Recycled"), ("💰", "₹18.6L", "Revenue Generated")]
+    for c, (icon, val, lab) in zip([c1, c2, c3, c4], stats):
+        with c:
+            st.markdown(f"""
+            <div class="kpi-card" style="text-align:center;">
+                <div class="kpi-icon">{icon}</div>
+                <div class="kpi-value" style="font-size:1.5rem;">{val}</div>
+                <div class="kpi-label" style="text-transform:none;">{lab}</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 2: CITIZEN DASHBOARD
+# ----------------------------------------------------------------------------
+def citizen_dashboard():
+    hero_banner(
+        f"Welcome back, {st.session_state.username.split()[0]}! 👋",
+        "Here's your sustainability impact at a glance.",
+        icon="🧑‍🤝‍🧑"
+    )
+
+    # --- KPI row ---
+    c1, c2, c3, c4, c5 = st.columns(5)
+    kpi_card(c1, "🪙", "Green Points Balance", st.session_state.green_points, "12 today", "up")
+    total_discount = st.session_state.discount_eb + st.session_state.discount_water + st.session_state.discount_property
+    kpi_card(c2, "💸", "Utility Bill Discount", f"{total_discount}%", "2% this month", "up")
+    kpi_card(c3, "🌱", "Segregation Score", f"{st.session_state.segregation_score}/100", "4 pts", "up")
+    kpi_card(c4, "🏆", "Monthly Ranking", f"#{st.session_state.monthly_rank}", "3 ranks", "up")
+    kpi_card(c5, "📩", "Reports Submitted", st.session_state.reports_submitted, "1 new", "up")
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    left, right = st.columns([1.3, 1])
+
+    with left:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🏅 Reward Badges", "Achievements unlocked through consistent green behaviour")
+        bcols = st.columns(3)
+        for col, b in zip(bcols, BADGES):
+            with col:
+                badge_chip(b["icon"], b["name"], b["desc"], b["color"])
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("📊 Waste Segregation Performance", "Your last 6 collection cycles")
+        hist = st.session_state.collection_history.copy()
+        fig = px.bar(hist.iloc[::-1], x="Date", y="Points Earned", color="Waste Type",
+                      color_discrete_sequence=["#16a34a", "#22c55e", "#65a30d", "#0ea5e9"])
+        fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10),
+                           legend=dict(orientation="h", yanchor="bottom", y=1.02),
+                           plot_bgcolor="white", paper_bgcolor="white")
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with right:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🕒 Recent Activity", "Your latest actions on the platform")
+        for icon, text, sub, time_str in st.session_state.activity_log:
+            st.markdown(f"""
+            <div class="timeline-item">
+                <div class="timeline-icon">{icon}</div>
+                <div style="flex:1;">
+                    <div class="timeline-text">{text}</div>
+                    <div class="timeline-sub">{sub}</div>
+                </div>
+                <div class="timeline-time">{time_str}</div>
+            </div>
+            """, unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🌍 Your Segregation Score")
+        score_bar(st.session_state.segregation_score, "Current Score")
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.info("💡 Tip: Segregate plastic & organic waste separately to boost your score by up to 15% this week.")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 3: GARBAGE HOTSPOT REPORTING
+# ----------------------------------------------------------------------------
+def hotspot_reporting():
+    hero_banner("Garbage Hotspot Reporting", "Spot it. Snap it. Report it. AI verifies instantly.", icon="📷")
+
+    tab1, tab2 = st.tabs(["📝 Submit New Report", "📋 Track My Complaints"])
+
+    with tab1:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("Submit a Garbage Hotspot Report", "Fields marked are required for AI verification")
+
+        col1, col2 = st.columns([1, 1])
+        with col1:
+            uploaded_img = st.file_uploader("📤 Upload Garbage Image", type=["png", "jpg", "jpeg"])
+            if uploaded_img:
+                st.image(uploaded_img, caption="Preview of uploaded image", use_container_width=True)
+            location = st.selectbox("📍 Location (Ward)", WARDS)
+            landmark = st.text_input("Nearby Landmark (optional)", placeholder="e.g. Opposite City Park gate")
+        with col2:
+            description = st.text_area("📝 Description", placeholder="Describe the waste hotspot...", height=120)
+            severity = st.select_slider("⚠️ Severity", options=["Low", "Medium", "High", "Critical"], value="Medium")
+            waste_type_guess = st.multiselect("Visible Waste Type(s)", WASTE_TYPES, default=["Mixed/Unsegregated"])
+
+        submit = st.button("🚀 Submit Report for AI Verification", type="primary", use_container_width=True)
+
+        if submit:
+            if not description:
+                st.warning("⚠️ Please add a short description before submitting.")
+            else:
+                with st.spinner("🤖 Running AI image & severity verification..."):
+                    time.sleep(1.6)
+
+                complaint_id = f"W2W-{random.randint(20000, 29999)}"
+                sev_map = {"Low": random.randint(10, 30), "Medium": random.randint(31, 60),
+                           "High": random.randint(61, 85), "Critical": random.randint(86, 100)}
+                sev_score = sev_map[severity]
+                dept = random.choice(DEPARTMENTS)
+                confidence = round(random.uniform(91.0, 99.4), 1)
+
+                st.success("✅ AI Verified Successfully")
+                st.markdown(f"""
+                <div class="section-card" style="border-left: 5px solid var(--w2w-green);">
+                    <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:18px;">
+                        <div><div class="kpi-label">Complaint ID</div><div class="kpi-value" style="font-size:1.3rem;">{complaint_id}</div></div>
+                        <div><div class="kpi-label">Severity Score</div><div class="kpi-value" style="font-size:1.3rem;">{sev_score}/100</div></div>
+                        <div><div class="kpi-label">AI Confidence</div><div class="kpi-value" style="font-size:1.3rem;">{confidence}%</div></div>
+                        <div><div class="kpi-label">Assigned Department</div><div class="kpi-value" style="font-size:1.1rem;">{dept}</div></div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                st.balloons()
+
+                # Add to complaints dataframe so it shows up in tracking tab
+                new_row = pd.DataFrame([{
+                    "Complaint ID": complaint_id,
+                    "Citizen": st.session_state.username,
+                    "Ward": location,
+                    "Description": description,
+                    "Severity": severity,
+                    "Severity Score": sev_score,
+                    "Department": dept,
+                    "Status": "Assigned",
+                    "Date Reported": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "_date": datetime.now(),
+                }])
+                st.session_state.complaints = pd.concat([new_row, st.session_state.complaints], ignore_index=True)
+                st.session_state.reports_submitted += 1
+                st.session_state.green_points += 5
+                st.info("🪙 +5 Green Points awarded for civic reporting!")
+
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with tab2:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("My Complaint Status Tracking", "Live status of all your submitted reports")
+        my_complaints = st.session_state.complaints[
+            st.session_state.complaints["Citizen"] == st.session_state.username
+        ].copy()
+
+        if my_complaints.empty:
+            st.markdown("Showing platform-wide recent reports (no personal reports yet):")
+            my_complaints = st.session_state.complaints.head(8).copy()
+
+        for _, row in my_complaints.head(10).iterrows():
+            c1, c2, c3, c4 = st.columns([1.2, 3, 1.3, 1.3])
+            c1.markdown(f"**{row['Complaint ID']}**")
+            c2.markdown(f"{row['Description']}<br><span class='muted-small'>📍 {row['Ward']} • {row['Date Reported']}</span>", unsafe_allow_html=True)
+            c3.markdown(status_pill(row["Severity"]), unsafe_allow_html=True)
+            c4.markdown(status_pill(row["Status"]), unsafe_allow_html=True)
+            st.markdown("<hr class='w2w-divider' style='margin:8px 0;'>", unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 4: QR-BASED WASTE COLLECTION
+# ----------------------------------------------------------------------------
+def qr_collection_module():
+    hero_banner("QR-Based Waste Collection", "Every household, one scan away from a smarter pickup.", icon="📱")
+
+    is_worker = st.session_state.role == "Sanitation Worker"
+    tab_labels = ["🏠 Household Profile & QR"] + (["📷 Worker Scan Simulation"] if is_worker else [])
+    tabs = st.tabs(tab_labels)
+
+    # --- Household profile tab ---
+    with tabs[0]:
+        households = st.session_state.households_df
+        col_sel, col_qr = st.columns([1.4, 1])
+
+        with col_sel:
+            st.markdown('<div class="section-card">', unsafe_allow_html=True)
+            section_header("Household Profile", "Select a household to view its profile and waste history")
+            hh_id = st.selectbox("Household ID", households["Household ID"].tolist())
+            hh_row = households[households["Household ID"] == hh_id].iloc[0]
+
+            c1, c2 = st.columns(2)
+            c1.markdown(f"**👤 Owner:** {hh_row['Owner']}")
+            c1.markdown(f"**🏠 Household ID:** {hh_row['Household ID']}")
+            c2.markdown(f"**📍 Address:** {hh_row['Address']}")
+            c2.markdown(f"**📅 Last Collection:** {hh_row['Last Collection']}")
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            score_bar(int(hh_row["Segregation Score"]), "Segregation Score")
+            st.markdown(f"<span class='muted-small'>Total lifetime collections: <b>{hh_row['Total Collections']}</b></span>", unsafe_allow_html=True)
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            section_header("📜 Waste Collection History")
+            st.dataframe(st.session_state.collection_history, use_container_width=True, hide_index=True)
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        with col_qr:
+            st.markdown('<div class="section-card" style="text-align:center;">', unsafe_allow_html=True)
+            section_header("📲 Household QR Code", "Show this to the collection worker")
+            qr_payload = f"WASTE2WALLET|{hh_row['Household ID']}|{hh_row['Owner']}"
+            qr_bytes = generate_qr_bytes(qr_payload)
+            st.image(qr_bytes, width=220)
+            st.markdown(f"<span class='muted-small'>Encoded ID: {hh_row['Household ID']}</span>", unsafe_allow_html=True)
+            st.download_button("⬇️ Download QR Code", data=qr_bytes, file_name=f"{hh_row['Household ID']}_qr.png",
+                                mime="image/png", use_container_width=True)
+            st.markdown("</div>", unsafe_allow_html=True)
+
+    # --- Worker scan simulation tab (only for workers) ---
+    if is_worker:
+        with tabs[1]:
+            st.markdown('<div class="section-card">', unsafe_allow_html=True)
+            section_header("📷 Simulate QR Scan", "Select a household to simulate scanning their QR during collection")
+            scan_hh = st.selectbox("Scan Household QR", st.session_state.households_df["Household ID"].tolist(), key="scan_hh")
+            waste_type_collected = st.radio("Waste segregation observed", 
+                                              ["Properly Segregated (Plastic + Organic)", "Partially Segregated", "Mixed/Unsegregated"],
+                                              horizontal=True)
+            scan_btn = st.button("📡 Scan QR & Record Collection", type="primary", use_container_width=True)
+
+            if scan_btn:
+                with st.spinner("Verifying household and recording collection..."):
+                    time.sleep(1.2)
+                hh = st.session_state.households_df[st.session_state.households_df["Household ID"] == scan_hh].iloc[0]
+                points_award = {"Properly Segregated (Plastic + Organic)": 15,
+                                 "Partially Segregated": 8, "Mixed/Unsegregated": 2}[waste_type_collected]
+
+                st.success(f"✅ Household Verified: {hh['Household ID']} — {hh['Owner']}")
+                c1, c2, c3 = st.columns(3)
+                c1.markdown(f"""<div class="kpi-card"><div class="kpi-icon">🏠</div><div class="kpi-label">Household</div>
+                            <div class="kpi-value" style="font-size:1.2rem;">{hh['Household ID']}</div></div>""", unsafe_allow_html=True)
+                c2.markdown(f"""<div class="kpi-card"><div class="kpi-icon">📦</div><div class="kpi-label">Collection Status</div>
+                            <div class="kpi-value" style="font-size:1.2rem;">Recorded</div></div>""", unsafe_allow_html=True)
+                c3.markdown(f"""<div class="kpi-card"><div class="kpi-icon">🪙</div><div class="kpi-label">Green Points Awarded</div>
+                            <div class="kpi-value" style="font-size:1.2rem;">+{points_award}</div></div>""", unsafe_allow_html=True)
+                st.toast(f"Collection logged for {hh['Household ID']} — +{points_award} Green Points awarded!", icon="✅")
+            st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 5: GREEN POINTS SYSTEM
+# ----------------------------------------------------------------------------
+def green_points_module():
+    hero_banner("Green Points & Rewards", "Convert sustainable habits into real utility bill savings.", icon="🪙")
+
+    c1, c2, c3, c4 = st.columns(4)
+    kpi_card(c1, "🪙", "Current Green Points", st.session_state.green_points)
+    kpi_card(c2, "⚡", "EB Bill Discount", f"{st.session_state.discount_eb}%")
+    kpi_card(c3, "💧", "Water Tax Discount", f"{st.session_state.discount_water}%")
+    kpi_card(c4, "🏘️", "Property Tax Discount", f"{st.session_state.discount_property}%")
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    left, right = st.columns([1, 1])
+
+    with left:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("➕ How You Earn Points", "Point-earning activities on Waste2Wallet")
+        earn_data = [
+            ("♻️", "Plastic Waste Segregation", "+10 pts / collection"),
+            ("🍃", "Organic Waste Segregation", "+8 pts / collection"),
+            ("🌟", "Bonus Segregation Streak (7 days)", "+25 pts bonus"),
+            ("📷", "Verified Hotspot Report", "+5 pts / report"),
+            ("📱", "QR Collection Confirmation", "+10–15 pts / scan"),
+        ]
+        for icon, label, pts in earn_data:
+            st.markdown(f"""
+            <div class="timeline-item">
+                <div class="timeline-icon">{icon}</div>
+                <div style="flex:1;"><div class="timeline-text">{label}</div></div>
+                <div class="timeline-time" style="color:var(--w2w-green); font-weight:700;">{pts}</div>
+            </div>
+            """, unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with right:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🔁 Redeem Points for Discounts", "100 Green Points = Utility Discount Conversion")
+
+        redeem_option = st.selectbox("Choose discount to redeem points for:",
+                                       ["⚡ Electricity (EB) Bill Discount", "💧 Water Tax Discount", "🏘️ Property Tax Discount"])
+        points_to_redeem = st.slider("Points to redeem", min_value=0, max_value=int(st.session_state.green_points),
+                                       step=10, value=min(100, st.session_state.green_points))
+        discount_pct = round(points_to_redeem / 100 * 1.0, 1)
+        st.markdown(f"💡 Redeeming **{points_to_redeem} pts** → approx **{discount_pct}% additional discount**")
+
+        if st.button("✅ Confirm Redemption", type="primary", use_container_width=True):
+            if points_to_redeem <= 0:
+                st.warning("Select a valid number of points to redeem.")
+            else:
+                st.session_state.green_points -= points_to_redeem
+                if "Electricity" in redeem_option:
+                    st.session_state.discount_eb += discount_pct
+                elif "Water" in redeem_option:
+                    st.session_state.discount_water += discount_pct
+                else:
+                    st.session_state.discount_property += discount_pct
+                st.success(f"🎉 Successfully redeemed {points_to_redeem} points for {discount_pct}% on {redeem_option.split(' ',1)[1]}!")
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    section_header("📈 Points Conversion Reference Table")
+    conv_df = pd.DataFrame({
+        "Green Points": [100, 250, 500, 1000],
+        "EB Bill Discount": ["1%", "2.5%", "5%", "10%"],
+        "Water Tax Discount": ["1%", "2.5%", "5%", "10%"],
+        "Property Tax Discount": ["0.5%", "1.5%", "3%", "6%"],
+    })
+    st.dataframe(conv_df, use_container_width=True, hide_index=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 6: GOVERNMENT DASHBOARD
+# ----------------------------------------------------------------------------
+def government_dashboard():
+    hero_banner("Government Command Center", "Real-time city-wide waste management intelligence.", icon="🏛️")
+
+    total_citizens = 12480
+    active_households = 9640
+    complaints_total = len(st.session_state.complaints)
+    complaints_resolved = (st.session_state.complaints["Status"] == "Resolved").sum()
+    waste_collected = round(st.session_state.wards_df["Waste Collected (tons)"].sum(), 1)
+    plastic_recycled = round(waste_collected * 0.28, 1)
+    organic_processed = round(waste_collected * 0.41, 1)
+
+    r1 = st.columns(4)
+    kpi_card(r1[0], "👥", "Total Citizens", f"{total_citizens:,}", "+340 this month", "up")
+    kpi_card(r1[1], "🏠", "Active Households", f"{active_households:,}", "+128 this month", "up")
+    kpi_card(r1[2], "📩", "Complaints Reported", complaints_total, "+6 today", "up")
+    kpi_card(r1[3], "✅", "Complaints Resolved", int(complaints_resolved), f"{round(complaints_resolved/complaints_total*100)}% rate", "up")
+
+    r2 = st.columns(4)
+    kpi_card(r2[0], "🗑️", "Waste Collected", f"{waste_collected:,} tons", "+4.2% MoM", "up")
+    kpi_card(r2[1], "♻️", "Plastic Recycled", f"{plastic_recycled:,} tons", "+3.1% MoM", "up")
+    kpi_card(r2[2], "🌱", "Organic Processed", f"{organic_processed:,} tons", "+5.6% MoM", "up")
+    kpi_card(r2[3], "💰", "Revenue Generated", "₹18.6L", "+2.3% MoM", "up")
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    left, right = st.columns([1.3, 1])
+
+    with left:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🏘️ Ward Performance Overview")
+        st.dataframe(st.session_state.wards_df, use_container_width=True, hide_index=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with right:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("📊 Complaint Status Breakdown")
+        status_counts = st.session_state.complaints["Status"].value_counts().reset_index()
+        status_counts.columns = ["Status", "Count"]
+        fig = px.pie(status_counts, names="Status", values="Count", hole=0.55,
+                      color_discrete_sequence=["#16a34a", "#2563eb", "#d97706", "#94a3b8"])
+        fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10), showlegend=True)
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    section_header("🗂️ Recent Complaints Requiring Attention")
+    pending = st.session_state.complaints[st.session_state.complaints["Status"] != "Resolved"].head(8)
+    for _, row in pending.iterrows():
+        c1, c2, c3, c4, c5 = st.columns([1.1, 2.6, 1.3, 1.6, 1.2])
+        c1.markdown(f"**{row['Complaint ID']}**")
+        c2.markdown(f"{row['Description']}<br><span class='muted-small'>📍 {row['Ward']}</span>", unsafe_allow_html=True)
+        c3.markdown(status_pill(row["Severity"]), unsafe_allow_html=True)
+        c4.markdown(f"<span class='muted-small'>{row['Department']}</span>", unsafe_allow_html=True)
+        c5.markdown(status_pill(row["Status"]), unsafe_allow_html=True)
+        st.markdown("<hr class='w2w-divider' style='margin:6px 0;'>", unsafe_allow_html=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 7: AI VERIFICATION CENTER
+# ----------------------------------------------------------------------------
+def ai_verification_center():
+    hero_banner("AI Verification Center", "Computer-vision powered triage for every citizen report.", icon="🤖")
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    section_header("🔍 Run AI Analysis on a Report", "Upload or select a sample image to simulate AI waste detection")
+
+    col1, col2 = st.columns([1, 1.3])
+    with col1:
+        sample_or_upload = st.radio("Image source", ["Use sample complaint image", "Upload new image"], horizontal=True)
+        uploaded = None
+        if sample_or_upload == "Upload new image":
+            uploaded = st.file_uploader("Upload image for AI analysis", type=["png", "jpg", "jpeg"])
+        else:
+            sample_complaint = st.selectbox("Select complaint", st.session_state.complaints["Complaint ID"].head(15).tolist())
+
+        run_btn = st.button("🤖 Run AI Verification", type="primary", use_container_width=True)
+
+    with col2:
+        if uploaded:
+            st.image(uploaded, caption="Image under analysis", use_container_width=True)
+        else:
+            st.markdown("""
+            <div style="background:#f0fdf4; border:2px dashed #bbf7d0; border-radius:14px; height:220px;
+                        display:flex; align-items:center; justify-content:center; color:#15803d; font-weight:600;">
+                🖼️ Sample garbage-hotspot image will be analyzed here
+            </div>
+            """, unsafe_allow_html=True)
+
+    if run_btn:
+        with st.spinner("🧠 Running computer vision waste classification..."):
+            time.sleep(1.8)
+
+        waste_detected = random.sample(WASTE_TYPES, k=random.randint(1, 3))
+        confidence = round(random.uniform(82.0, 99.5), 1)
+        severity_level = random.choice(["Low", "Medium", "High", "Critical"])
+        if confidence > 92 and severity_level in ["Low", "Medium"]:
+            decision, decision_class = "Approved", "pill-green"
+        elif confidence < 87:
+            decision, decision_class = "Needs Manual Review", "pill-amber"
+        else:
+            decision, decision_class = random.choice([("Approved", "pill-green"), ("Needs Manual Review", "pill-amber")])
+
+        st.markdown("<br>", unsafe_allow_html=True)
+        r1, r2, r3, r4 = st.columns(4)
+        r1.markdown(f"""<div class="kpi-card"><div class="kpi-icon">🗑️</div><div class="kpi-label">Waste Detected</div>
+                    <div class="kpi-value" style="font-size:1.1rem;">{', '.join(waste_detected)}</div></div>""", unsafe_allow_html=True)
+        r2.markdown(f"""<div class="kpi-card"><div class="kpi-icon">⚠️</div><div class="kpi-label">Severity Level</div>
+                    <div class="kpi-value" style="font-size:1.2rem;">{severity_level}</div></div>""", unsafe_allow_html=True)
+        r3.markdown(f"""<div class="kpi-card"><div class="kpi-icon">🎯</div><div class="kpi-label">Confidence Score</div>
+                    <div class="kpi-value" style="font-size:1.2rem;">{confidence}%</div></div>""", unsafe_allow_html=True)
+        r4.markdown(f"""<div class="kpi-card"><div class="kpi-icon">🧾</div><div class="kpi-label">AI Decision</div>
+                    <div style="margin-top:6px;"><span class="pill {decision_class}" style="font-size:0.95rem;">{decision}</span></div></div>""",
+                    unsafe_allow_html=True)
+
+        st.progress(confidence / 100, text=f"Model confidence: {confidence}%")
+
+        if decision == "Approved":
+            st.success("✅ This report has been auto-approved and routed to the relevant municipal department.")
+        elif decision == "Needs Manual Review":
+            st.warning("🕵️ Confidence below threshold or ambiguous severity — flagged for human officer review.")
+        else:
+            st.error("❌ Report rejected — insufficient evidence of waste hotspot detected.")
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    section_header("📜 AI Verification Audit Log", "Recent automated decisions across the platform")
+    log_rows = []
+    for i in range(10):
+        log_rows.append({
+            "Complaint ID": f"W2W-{random.randint(10200,10999)}",
+            "Waste Detected": random.choice(WASTE_TYPES),
+            "Confidence": f"{round(random.uniform(82,99),1)}%",
+            "Decision": random.choice(["Approved", "Needs Manual Review", "Rejected"]),
+            "Timestamp": (datetime.now() - timedelta(hours=random.randint(1,72))).strftime("%Y-%m-%d %H:%M"),
+        })
+    log_df = pd.DataFrame(log_rows)
+    st.dataframe(log_df, use_container_width=True, hide_index=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 8: WARD LEADERBOARD
+# ----------------------------------------------------------------------------
+def leaderboard_page():
+    hero_banner("Ward & Community Leaderboard", "Celebrating the citizens and wards leading the green revolution.", icon="🏆")
+
+    tab1, tab2, tab3 = st.tabs(["🧑 Top Citizens", "🏘️ Top Wards", "🤝 Top Communities"])
+
+    with tab1:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🥇 Top Citizens This Month", "Ranked by total Green Points earned")
+        top_citizens = st.session_state.citizens_df.head(10)
+
+        medal = {1: "🥇", 2: "🥈", 3: "🥉"}
+        for _, row in top_citizens.iterrows():
+            rank_icon = medal.get(row["Rank"], f"#{row['Rank']}")
+            c1, c2, c3, c4, c5 = st.columns([0.6, 2.2, 1.6, 1.3, 1.3])
+            c1.markdown(f"### {rank_icon}")
+            c2.markdown(f"**{row['Citizen']}**<br><span class='muted-small'>{row['Ward']}</span>", unsafe_allow_html=True)
+            c3.markdown(f"🪙 **{row['Green Points']}** pts")
+            c4.markdown(f"📩 {row['Reports Submitted']} reports")
+            c5.markdown("🏅" * int(row["Badges"]) if row["Badges"] > 0 else "—")
+            st.markdown("<hr class='w2w-divider' style='margin:6px 0;'>", unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with tab2:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🏘️ Top Performing Wards", "Ranked by recycling rate & citizen participation")
+        wdf = st.session_state.wards_df
+        fig = px.bar(wdf.sort_values("Recycling Rate (%)"), x="Recycling Rate (%)", y="Ward", orientation="h",
+                      color="Recycling Rate (%)", color_continuous_scale=["#bbf7d0", "#16a34a"])
+        fig.update_layout(height=400, margin=dict(l=10, r=10, t=10, b=10), coloraxis_showscale=False)
+        st.plotly_chart(fig, use_container_width=True)
+        st.dataframe(wdf, use_container_width=True, hide_index=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with tab3:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🤝 Top Communities / Housing Societies", "Aggregated household-level performance")
+        community_rows = []
+        comm_names = ["Green Valley Apartments", "Sunrise Residency", "Lakeview Towers", "Hilltop Gardens",
+                      "Riverside Heights", "Maple Grove Society", "Palm Court Residency"]
+        for c in comm_names:
+            community_rows.append({
+                "Community": c,
+                "Households": random.randint(80, 420),
+                "Avg Segregation Score": random.randint(70, 98),
+                "Total Green Points": random.randint(5000, 38000),
+                "Badge": random.choice(["🌟 Platinum", "🥇 Gold", "🥈 Silver"]),
+            })
+        comm_df = pd.DataFrame(community_rows).sort_values("Total Green Points", ascending=False).reset_index(drop=True)
+        comm_df.insert(0, "Rank", comm_df.index + 1)
+        st.dataframe(comm_df, use_container_width=True, hide_index=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 9: ANALYTICS PAGE
+# ----------------------------------------------------------------------------
+def analytics_page():
+    hero_banner("City Analytics", "Data-driven insights into waste generation, recycling, and citizen rewards.", icon="📊")
+
+    # Generate supplementary analytics datasets
+    months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    collection_trend = pd.DataFrame({
+        "Month": months,
+        "Waste Collected (tons)": [820, 845, 880, 910, 940, 905, 960, 1005, 1040, 1080, 1120, 1150],
+    })
+    waste_dist = pd.DataFrame({
+        "Waste Type": WASTE_TYPES,
+        "Percentage": [28, 34, 7, 14, 9, 8],
+    })
+    points_trend = pd.DataFrame({
+        "Month": months,
+        "Green Points Issued": [42000, 45200, 48900, 51200, 53800, 50100, 56700, 60300, 63800, 67200, 71000, 74500],
+    })
+    revenue_trend = pd.DataFrame({
+        "Month": months,
+        "Recycling Revenue (₹ Lakhs)": [9.2, 9.8, 10.4, 11.1, 11.9, 11.3, 12.6, 13.4, 14.1, 15.0, 15.8, 16.5],
+    })
+    discount_dist = pd.DataFrame({
+        "Discount Type": ["EB Bill", "Water Tax", "Property Tax"],
+        "Citizens Availing": [5240, 4180, 2960],
+    })
+
+    row1 = st.columns(2)
+    with row1[0]:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🗑️ Waste Type Distribution", "City-wide composition of reported & collected waste")
+        fig = px.pie(waste_dist, names="Waste Type", values="Percentage", hole=0.45,
+                      color_discrete_sequence=px.colors.sequential.Greens_r)
+        fig.update_layout(height=340, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with row1[1]:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("📍 Complaints by Ward", "Volume of reports filed per ward this quarter")
+        ward_complaints = st.session_state.complaints["Ward"].value_counts().reset_index()
+        ward_complaints.columns = ["Ward", "Complaints"]
+        fig = px.bar(ward_complaints, x="Ward", y="Complaints", color="Complaints",
+                      color_continuous_scale=["#fde68a", "#d97706"])
+        fig.update_layout(height=340, margin=dict(l=10, r=10, t=10, b=10), xaxis_tickangle=-30, coloraxis_showscale=False)
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    row2 = st.columns(2)
+    with row2[0]:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("📈 Monthly Collection Trend", "Total waste collected city-wide (tons)")
+        fig = px.area(collection_trend, x="Month", y="Waste Collected (tons)",
+                       color_discrete_sequence=["#16a34a"])
+        fig.update_traces(line=dict(width=3))
+        fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with row2[1]:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🪙 Green Points Earned", "Monthly Green Points issued to citizens")
+        fig = px.line(points_trend, x="Month", y="Green Points Issued", markers=True,
+                       color_discrete_sequence=["#2563eb"])
+        fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    row3 = st.columns(2)
+    with row3[0]:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("💰 Recycling Revenue Trend", "Monthly revenue from recycled material sales")
+        fig = px.bar(revenue_trend, x="Month", y="Recycling Revenue (₹ Lakhs)",
+                      color_discrete_sequence=["#15803d"])
+        fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with row3[1]:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("⚡ Utility Discount Distribution", "Citizens availing each discount category")
+        fig = px.pie(discount_dist, names="Discount Type", values="Citizens Availing", hole=0.4,
+                      color_discrete_sequence=["#0ea5e9", "#06b6d4", "#0284c7"])
+        fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 10: SUSTAINABILITY PAGE
+# ----------------------------------------------------------------------------
+def sustainability_page():
+    hero_banner("Sustainability Impact", "Quantifying our city's environmental footprint reduction.", icon="🌍")
+
+    c1, c2, c3 = st.columns(3)
+    kpi_card(c1, "🏔️", "Landfill Waste Reduced", "1,284 tons", "+6.4% YoY", "up")
+    kpi_card(c2, "🌫️", "Carbon Emissions Saved", "612 tCO₂e", "+8.1% YoY", "up")
+    kpi_card(c3, "💵", "Recycling Revenue Generated", "₹18.6L", "+11.2% YoY", "up")
+
+    c4, c5, c6 = st.columns(3)
+    kpi_card(c4, "🌱", "Compost Generated", "382 tons", "+5.7% YoY", "up")
+    kpi_card(c5, "🔥", "Biogas Produced", "94,500 m³", "+9.3% YoY", "up")
+    kpi_card(c6, "💧", "Water Saved (via recycling)", "2.1M litres", "+4.4% YoY", "up")
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    left, right = st.columns(2)
+
+    with left:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🌫️ Carbon Emissions Saved Over Time", "Cumulative CO₂e avoided through diversion & recycling")
+        months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        carbon_df = pd.DataFrame({"Month": months, "CO₂e Saved (tons)": [32,38,41,45,48,44,52,57,61,66,71,77]})
+        fig = px.area(carbon_df, x="Month", y="CO₂e Saved (tons)", color_discrete_sequence=["#0f5132"])
+        fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with right:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("♻️ Landfill Diversion Breakdown", "Where diverted waste actually goes")
+        diversion_df = pd.DataFrame({
+            "Destination": ["Recycling Facility", "Composting Unit", "Biogas Plant", "Material Recovery"],
+            "Tons": [410, 382, 268, 224],
+        })
+        fig = px.bar(diversion_df, x="Destination", y="Tons", color="Destination",
+                      color_discrete_sequence=["#16a34a", "#65a30d", "#d97706", "#0ea5e9"])
+        fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10), showlegend=False)
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    section_header("🎯 City Sustainability Goals — Progress", "Tracking against annual municipal targets")
+    goals = [
+        ("Landfill Waste Reduction", 1284, 1800, "tons"),
+        ("Carbon Emission Savings", 612, 900, "tCO₂e"),
+        ("Compost Production", 382, 500, "tons"),
+        ("Biogas Production", 94500, 120000, "m³"),
+    ]
+    for label, current, target, unit in goals:
+        pct = round(current / target * 100)
+        st.markdown(f"**{label}** — {current:,} / {target:,} {unit}")
+        score_bar(pct, "")
+        st.markdown("<br>", unsafe_allow_html=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 11: REVENUE MODEL PAGE
+# ----------------------------------------------------------------------------
+def revenue_model_page():
+    hero_banner("Revenue Model", "How Waste2Wallet turns municipal waste into sustainable income.", icon="💰")
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    section_header("🧭 Revenue Streams Overview", "Three core monetization pillars driving platform sustainability")
+    streams = [
+        {"icon": "♻️", "title": "Plastic Recycling", "desc": "Sale of segregated plastic waste to certified recyclers", "share": "48%", "color": "#16a34a"},
+        {"icon": "🌱", "title": "Compost Sales", "desc": "Organic waste converted to compost, sold to farms & nurseries", "share": "32%", "color": "#d97706"},
+        {"icon": "🔥", "title": "Biogas Production", "desc": "Biogas generated from organic waste, sold to industrial users", "share": "20%", "color": "#2563eb"},
+    ]
+    cols = st.columns(3)
+    for col, s in zip(cols, streams):
+        with col:
+            st.markdown(f"""
+            <div class="kpi-card" style="text-align:center;">
+                <div class="kpi-icon" style="font-size:2.2rem;">{s['icon']}</div>
+                <div style="font-weight:800; font-size:1.05rem; margin:6px 0 4px 0;">{s['title']}</div>
+                <div class="muted-small" style="min-height:40px;">{s['desc']}</div>
+                <div class="kpi-value" style="color:{s['color']}; font-size:1.6rem; margin-top:8px;">{s['share']}</div>
+                <div class="muted-small">of total revenue</div>
+            </div>
+            """, unsafe_allow_html=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    left, right = st.columns([1.4, 1])
+
+    with left:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("📅 Monthly Revenue Simulation", "Projected revenue across all three streams (₹ Lakhs)")
+        months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        revenue_df = pd.DataFrame({
+            "Month": months,
+            "Plastic Recycling": [4.4, 4.6, 4.9, 5.1, 5.4, 5.2, 5.8, 6.1, 6.4, 6.8, 7.1, 7.5],
+            "Compost Sales": [3.0, 3.1, 3.3, 3.5, 3.7, 3.5, 3.9, 4.1, 4.3, 4.6, 4.8, 5.1],
+            "Biogas Production": [1.8, 1.9, 2.0, 2.1, 2.2, 2.1, 2.4, 2.5, 2.6, 2.8, 2.9, 3.1],
+        })
+        fig = go.Figure()
+        fig.add_trace(go.Bar(x=revenue_df["Month"], y=revenue_df["Plastic Recycling"], name="Plastic Recycling", marker_color="#16a34a"))
+        fig.add_trace(go.Bar(x=revenue_df["Month"], y=revenue_df["Compost Sales"], name="Compost Sales", marker_color="#d97706"))
+        fig.add_trace(go.Bar(x=revenue_df["Month"], y=revenue_df["Biogas Production"], name="Biogas Production", marker_color="#2563eb"))
+        fig.update_layout(barmode="stack", height=380, margin=dict(l=10, r=10, t=10, b=10),
+                            legend=dict(orientation="h", yanchor="bottom", y=1.02))
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with right:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("📊 Annual Revenue Split", "Total contribution by stream (full year)")
+        totals = {
+            "Plastic Recycling": round(revenue_df["Plastic Recycling"].sum(), 1),
+            "Compost Sales": round(revenue_df["Compost Sales"].sum(), 1),
+            "Biogas Production": round(revenue_df["Biogas Production"].sum(), 1),
+        }
+        split_df = pd.DataFrame({"Stream": list(totals.keys()), "Revenue (₹L)": list(totals.values())})
+        fig2 = px.pie(split_df, names="Stream", values="Revenue (₹L)", hole=0.5,
+                       color_discrete_sequence=["#16a34a", "#d97706", "#2563eb"])
+        fig2.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig2, use_container_width=True)
+
+        total_rev = sum(totals.values())
+        st.markdown(f"""
+        <div style="text-align:center; padding-top:8px;">
+            <div class="kpi-label">Total Annual Revenue</div>
+            <div class="kpi-value" style="font-size:2rem; color:var(--w2w-green-dark);">₹{total_rev:.1f}L</div>
+        </div>
+        """, unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    section_header("🧮 Unit Economics", "Approximate per-ton economics used in this simulation")
+    unit_df = pd.DataFrame({
+        "Material": ["Segregated Plastic", "Compost (finished)", "Biogas (per 1000 m³)"],
+        "Avg. Sale Price": ["₹14,500 / ton", "₹6,200 / ton", "₹3,800"],
+        "Processing Cost": ["₹4,100 / ton", "₹1,800 / ton", "₹1,200"],
+        "Net Margin": ["₹10,400 / ton", "₹4,400 / ton", "₹2,600"],
+    })
+    st.dataframe(unit_df, use_container_width=True, hide_index=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MODULE 12: SANITATION WORKER DASHBOARD
+# ----------------------------------------------------------------------------
+def worker_dashboard():
+    hero_banner(f"Welcome, {st.session_state.username}! 🧹", "Your collection route and performance summary for today.", icon="🧹")
+
+    c1, c2, c3, c4 = st.columns(4)
+    kpi_card(c1, "🏠", "Households Assigned", "48", "Today's route", "up")
+    kpi_card(c2, "✅", "Collections Completed", "31", "65% done", "up")
+    kpi_card(c3, "⭐", "Worker Rating", "4.8 / 5", "Top 10%", "up")
+    kpi_card(c4, "🪙", "Points Issued Today", "312", "across 31 scans", "up")
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    left, right = st.columns([1.3, 1])
+    with left:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("🗺️ Today's Route Progress", "Household collection status along assigned route")
+        route_rows = []
+        for i in range(10):
+            hh = st.session_state.households_df.sample(1).iloc[0] if not st.session_state.households_df.empty else None
+            route_rows.append({
+                "Stop #": i + 1,
+                "Household ID": f"HH-{4400+i}",
+                "Address": random.choice(["MG Road", "Lake View Lane", "Park Street", "Hill Top Ave", "Garden Colony"]),
+                "Status": "Collected" if i < 6 else ("In Progress" if i == 6 else "Pending"),
+            })
+        route_df = pd.DataFrame(route_rows)
+        st.dataframe(route_df, use_container_width=True, hide_index=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with right:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        section_header("📈 Weekly Collection Volume", "Households serviced per day this week")
+        days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        vol_df = pd.DataFrame({"Day": days, "Households": [44, 46, 41, 48, 47, 31, 0]})
+        fig = px.bar(vol_df, x="Day", y="Households", color_discrete_sequence=["#16a34a"])
+        fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    st.info("💡 Use the **QR-Based Waste Collection** page from the sidebar to scan household QR codes and log collections.")
+
+
+# ----------------------------------------------------------------------------
+# SIDEBAR NAVIGATION
+# ----------------------------------------------------------------------------
+def sidebar_nav():
+    with st.sidebar:
+        st.markdown("""
+        <div style="text-align:center; padding: 6px 0 14px 0;">
+            <div style="font-size:2rem;">♻️</div>
+            <div style="font-weight:800; font-size:1.25rem; letter-spacing:-0.02em;">Waste2Wallet</div>
+            <div style="font-size:0.78rem; opacity:0.75;">Smart City Waste Platform</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        st.markdown(f"""
+        <div style="background:rgba(255,255,255,0.08); border-radius:12px; padding:12px 14px; margin-bottom:16px;">
+            <div style="font-size:0.75rem; opacity:0.7;">LOGGED IN AS</div>
+            <div style="font-weight:700; font-size:0.95rem;">{st.session_state.username}</div>
+            <div style="font-size:0.78rem; opacity:0.8;">🔖 {st.session_state.role}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        # Role-specific navigation menus
+        role = st.session_state.role
+        if role == "Citizen":
+            nav_items = [
+                ("Dashboard", "🏠 My Dashboard"),
+                ("Report", "📷 Report Hotspot"),
+                ("QR", "📱 QR Collection"),
+                ("GreenPoints", "🪙 Green Points"),
+                ("Leaderboard", "🏆 Leaderboard"),
+                ("Sustainability", "🌍 Sustainability"),
+            ]
+        elif role == "Sanitation Worker":
+            nav_items = [
+                ("Dashboard", "🏠 My Dashboard"),
+                ("QR", "📱 QR Collection / Scan"),
+                ("Leaderboard", "🏆 Leaderboard"),
+            ]
+        else:  # Government Officer
+            nav_items = [
+                ("Dashboard", "🏛️ Gov Dashboard"),
+                ("AIVerify", "🤖 AI Verification"),
+                ("Analytics", "📊 Analytics"),
+                ("Leaderboard", "🏆 Leaderboard"),
+                ("Sustainability", "🌍 Sustainability"),
+                ("Revenue", "💰 Revenue Model"),
+                ("Report", "📷 Hotspot Reports"),
+            ]
+
+        st.markdown("<div style='margin-top:6px;'></div>", unsafe_allow_html=True)
+        for key, label in nav_items:
+            if st.button(label, key=f"nav_{key}", use_container_width=True):
+                st.session_state.page = key
+                st.rerun()
+
+        st.markdown("<hr style='border-color:rgba(255,255,255,0.15); margin:18px 0;'>", unsafe_allow_html=True)
+        if st.button("🔄 Switch Role / Logout", use_container_width=True):
+            st.session_state.logged_in = False
+            st.session_state.role = None
+            st.session_state.username = None
+            st.session_state.page = "Dashboard"
+            st.rerun()
+
+        st.markdown("""
+        <div style="margin-top:24px; font-size:0.72rem; opacity:0.55; text-align:center;">
+            Waste2Wallet Prototype v1.0<br>Built for Smart City Hackathon
+        </div>
+        """, unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# MAIN ROUTER
+# ----------------------------------------------------------------------------
+def route_page():
+    """Route to the correct page based on session state + role."""
+    role = st.session_state.role
+    page = st.session_state.page
+
+    if page == "Dashboard":
+        if role == "Citizen":
+            citizen_dashboard()
+        elif role == "Sanitation Worker":
+            worker_dashboard()
+        else:
+            government_dashboard()
+    elif page == "Report":
+        hotspot_reporting()
+    elif page == "QR":
+        qr_collection_module()
+    elif page == "GreenPoints":
+        green_points_module()
+    elif page == "AIVerify":
+        ai_verification_center()
+    elif page == "Leaderboard":
+        leaderboard_page()
+    elif page == "Analytics":
+        analytics_page()
+    elif page == "Sustainability":
+        sustainability_page()
+    elif page == "Revenue":
+        revenue_model_page()
+    else:
+        citizen_dashboard()
+
+
+def main():
+    init_session_state()
+    load_css()
+    seed_data()
+
+    if not st.session_state.logged_in:
+        login_page()
+    else:
+        sidebar_nav()
+        route_page()
+        st.markdown("""
+        <div style="text-align:center; margin-top:30px; padding:14px; color:#94a3b8; font-size:0.78rem;">
+            ♻️ Waste2Wallet — Smart City Waste Management Platform &nbsp;|&nbsp; Hackathon Prototype &nbsp;|&nbsp; All data simulated for demo purposes
+        </div>
+        """, unsafe_allow_html=True)
+
+
+if __name__ == "__main__":
+    main()
